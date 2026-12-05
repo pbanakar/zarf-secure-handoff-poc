@@ -1,0 +1,19 @@
+apiVersion: zarf.dev/v1beta1
+kind: ZarfPackageConfig
+metadata:
+  name: secure-handoff-demo
+  description: Incremental v1beta1 Zarf package rendered from upstream build digest
+  version: "[[ .VERSION ]]"
+  annotations:
+    org.opencontainers.image.source: https://github.com/pbanakar/zarf-secure-handoff-poc
+
+components:
+  - name: app
+    manifests:
+      - name: app-manifests
+        namespace: dos-games
+        files:
+          - manifests/deployment.yaml
+          - manifests/service.yaml
+    images:
+      - name: "[[ .IMAGE_REF ]]"

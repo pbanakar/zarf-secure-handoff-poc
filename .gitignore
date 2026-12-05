@@ -1,0 +1,4 @@
+dist/
+zarf.gen.yaml
+*.tar.zst
+cosign.key

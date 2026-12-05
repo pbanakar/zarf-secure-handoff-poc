@@ -1,0 +1,79 @@
+# Reference Workflow B: Incremental Addition to an Existing Release Pipeline
+# Reuses an existing build/publish job without modifying its steps, then layers
+# Zarf v1beta1 packaging, keyless signing, and SBOM evidence on top.
+name: Release (Incremental Zarf Evidence)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Simulated existing upstream build & publish job (left untouched)
+  existing-build-publish:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image_ref: ${{ steps.meta.outputs.image_ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve published upstream artifact digest
+        id: meta
+        run: |
+          echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          echo "image_ref=ghcr.io/zarf-dev/doom-game:0.0.1@sha256:7464ecc8a7172fce5c2ad631fc2a1b8572c686f4bf15c4bd51d7d6c9f0c460a7" >> "$GITHUB_OUTPUT"
+
+  # Incremental job added without breaking existing build/publish steps
+  zarf-evidence-handoff:
+    needs: existing-build-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zarf
+        uses: zarf-dev/setup-zarf@main
+        with:
+          version: v1.1.0
+
+      - name: Render v1beta1 template with upstream digest
+        run: |
+          zarf dev template \
+            --set VERSION="${{ needs.existing-build-publish.outputs.version }}" \
+            --set IMAGE_REF="${{ needs.existing-build-publish.outputs.image_ref }}"
+
+      - name: Create and sign Zarf package keyless
+        run: |
+          mkdir -p dist
+          zarf package create . -f zarf.gen.yaml --output dist --confirm
+          PKG=$(ls dist/zarf-package-*.tar.zst)
+          zarf package sign "$PKG" --keyless --confirm
+
+      - name: Verify package and export CycloneDX SBOMs
+        run: |
+          PKG=$(ls dist/zarf-package-*.tar.zst)
+          zarf package verify "$PKG" \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/.github/workflows/release-incremental.yml@" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          mkdir -p dist/sboms-syft dist/sboms-cdx
+          zarf package inspect sbom "$PKG" --output dist/sboms-syft
+          for f in $(find dist/sboms-syft -name '*.json'); do
+            base=$(basename "$f" .json)
+            zarf tools sbom convert "$f" -o cyclonedx-json > "dist/sboms-cdx/${base}.cdx.json"
+          done
+
+      - name: Upload incremental evidence bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: zarf-incremental-evidence
+          path: dist/
